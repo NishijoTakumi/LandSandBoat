@@ -1,0 +1,93 @@
+name: Build LandSandBoat (Windows)
+
+on:
+  workflow_dispatch:
+    inputs:
+      repository:
+        description: Repository to build (change this to build your fork)
+        default: LandSandBoat/server
+      ref:
+        description: Branch, tag or commit SHA
+        default: base
+      build_type:
+        description: CMake build type
+        type: choice
+        options: [Release, RelWithDebInfo, Debug]
+        default: Release
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    defaults:
+      run:
+        shell: bash
+    env:
+      SCCACHE_DIR: ${{ github.workspace }}/.sccache
+      SCCACHE_CACHE_SIZE: 1500M
+      CPM_SOURCE_CACHE: ${{ github.workspace }}/.cpm-cache
+
+    steps:
+      - name: Checkout server source
+        uses: actions/checkout@v6
+        with:
+          repository: ${{ inputs.repository }}
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+
+      - name: Setup MSVC
+        uses: TheMrMilchmann/setup-msvc-dev@v4
+        with:
+          arch: x64
+
+      - name: Setup sccache
+        uses: mozilla-actions/sccache-action@v0.0.10
+
+      - name: Setup Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.14'
+
+      - name: Install code generation dependencies
+        run: python -m pip install jinja2 jsonschema ruamel.yaml
+
+      - name: Cache dependencies and compiler output
+        uses: actions/cache@v5
+        with:
+          path: |
+            .cpm-cache
+            .sccache
+          key: lsb-win-${{ inputs.build_type }}-${{ github.run_id }}
+          restore-keys: |
+            lsb-win-${{ inputs.build_type }}-
+
+      - name: Configure
+        run: |
+          cmake -G Ninja -S . -B build --fresh \
+            -DCMAKE_BUILD_TYPE=${{ inputs.build_type }} \
+            -DPCH_ENABLE=OFF \
+            -DCMAKE_MSVC_DEBUG_INFORMATION_FORMAT=Embedded \
+            -DCACHE_OPTION=sccache
+
+      - name: Build
+        run: cmake --build build
+
+      - name: Stop sccache
+        if: ${{ !cancelled() }}
+        run: sccache --stop-server || true
+
+      - name: Collect binaries
+        run: |
+          mkdir package
+          cp xi_* *.dll package/
+          git rev-parse HEAD > package/BUILD_COMMIT.txt
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: LSB_Windows_${{ inputs.build_type }}
+          path: package/
+          if-no-files-found: error
